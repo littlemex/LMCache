@@ -484,6 +484,32 @@ class BaseL1Manager(L1ManagerInterface):
         return ret
 
     @l1_mgr_synchronized
+    def renew_read_locks(self, keys: list[ObjectKey]) -> set[ObjectKey]:
+        """Push back the read-lock deadline of the given keys that are held.
+
+        The lock count is unchanged: one lock is taken and at once released,
+        which moves the deadline of a held lock to a full read TTL from now.
+        A lock that has lapsed or has no holder stays unheld (taking a lapsed
+        lock restarts its count at 1, and the release brings it back to 0).
+
+        Args:
+            keys: Keys whose read locks should be renewed.
+
+        Returns:
+            The keys whose read lock was held, and so was renewed.
+        """
+        renewed: set[ObjectKey] = set()
+        for key in keys:
+            entry = self._objects.get(key, None)
+            if entry is None or not entry.read_lock.is_locked():
+                continue
+            entry.read_lock.lock()
+            entry.read_lock.unlock()
+            if entry.read_lock.is_locked():
+                renewed.add(key)
+        return renewed
+
+    @l1_mgr_synchronized
     def reserve_write(
         self,
         keys: list[ObjectKey],

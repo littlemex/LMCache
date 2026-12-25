@@ -359,6 +359,7 @@ module lmcache/v1/distributed/storage_manager.py
     @deprecated_interface() def reconfigurable_l2_backends(self) -> set[str] doc=5c997a341809
     @deprecated_interface() def reconfigure_l2_adapter(self, adapter_index: int, operation: str, payload: dict[str, object]) -> dict doc=be11118fc0b5
     @deprecated_interface() def remove_l1_devdax_device(self, device_path: str, mode: DevDaxRemoveMode=DevDaxRemoveMode.DRAIN, offset_in_bytes: int=0) -> DevDaxArenaStatus doc=8ac9c49058fe
+    def renew_read_locks(self, keys: list[ObjectKey], l1_owners: dict[ObjectKey, L1ManagerId]) -> set[ObjectKey] doc=3488837a5336
     def report_status(self) -> dict doc=278efb747ceb
     @enable_tracing() def reserve_write(self, keys: list[ObjectKey], layout_desc: MemoryLayoutDesc, is_temporary: bool=False, *, allowed_l1_memory_tags: frozenset[MemoryTags] | None=None, writer_tag: str=_DEFAULT_WRITER_TAG) -> tuple[dict[ObjectKey, MemoryObj], dict[ObjectKey, L1ManagerId]] doc=0f185ec8c785
     @enable_tracing() def submit_prefetch_task(self, spec: PrefetchTaskSpec, external_request_id: str='') -> PrefetchHandle doc=e3d46430ce4f

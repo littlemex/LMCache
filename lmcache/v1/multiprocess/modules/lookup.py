@@ -22,6 +22,7 @@ from lmcache.v1.distributed.api import (
     ipc_key_to_object_keys,
 )
 from lmcache.v1.distributed.bitmap_ops.fold import fold_unfold_grouped
+from lmcache.v1.distributed.read_lease import ReadLeaseConfig, ReadLeaseRegistry
 from lmcache.v1.mp_observability.event import Event, EventType
 from lmcache.v1.mp_observability.otel_init import register_gauge
 from lmcache.v1.multiprocess.engine_context import (
@@ -301,6 +302,9 @@ class LookupModule(DiscoverableModule, EngineModule):
 
     module_name = "lookup"
 
+    #: Renews consumed lookups' read locks; None while read leases are off.
+    _read_leases: ReadLeaseRegistry | None = None
+
     @classmethod
     def create(cls, build_ctx: ModuleBuildContext) -> EngineModule | None:
         """Build the lookup module; it applies to every configuration."""
@@ -310,18 +314,29 @@ class LookupModule(DiscoverableModule, EngineModule):
                 build_ctx.mp_config.kv_load_policy,
                 build_ctx.mp_config.runtime_plugin_config.extra_config,
             ),
+            ReadLeaseConfig(
+                renew_interval_seconds=(
+                    build_ctx.mp_config.read_lease_renew_interval_seconds
+                ),
+                max_lease_seconds=build_ctx.mp_config.max_read_lease_seconds,
+            ),
         )
 
     def __init__(
         self,
         ctx: MPCacheServerContext,
         load_policy: KVLoadPolicy = _DEFAULT_LOAD_POLICY,
+        read_lease: ReadLeaseConfig | None = None,
     ) -> None:
         self._ctx = ctx
         self._load_policy = load_policy
         self._prefetch_jobs: dict[str, _PrefetchJob] = {}
         self._prefetch_job_lock = threading.Lock()
         ctx.session_manager.destroy_listeners.append(self._release_unconsumed_lookup)
+        if read_lease is not None and read_lease.enabled:
+            self._read_leases = self._create_read_leases(read_lease)
+            ctx.session_manager.destroy_listeners.append(self._end_read_lease)
+            self._read_leases.start()
         self._setup_metrics()
 
     @property
@@ -335,15 +350,24 @@ class LookupModule(DiscoverableModule, EngineModule):
         Returns:
             Dictionary with the count of active prefetch jobs.
         """
-        return {
+        status = {
             "active_prefetch_jobs": self._active_prefetch_count(),
         }
+        if self._read_leases is not None:
+            status["active_read_leases"] = self._read_leases.active_leases()
+            status["read_lease_renewed_keys"] = self._read_leases.renewed_keys
+            status["read_lease_expired"] = self._read_leases.expired_leases
+        return status
 
     def close(self) -> None:
-        """Stop releasing the unconsumed lookups of destroyed sessions."""
+        """Stop releasing the unconsumed lookups of destroyed sessions and
+        stop renewing read leases."""
         listeners = self._ctx.session_manager.destroy_listeners
-        if self._release_unconsumed_lookup in listeners:
-            listeners.remove(self._release_unconsumed_lookup)
+        for listener in (self._release_unconsumed_lookup, self._end_read_lease):
+            if listener in listeners:
+                listeners.remove(listener)
+        if self._read_leases is not None:
+            self._read_leases.stop()
 
     # -----------------------------------------------------------------
     # Handlers
@@ -1041,11 +1065,16 @@ class LookupModule(DiscoverableModule, EngineModule):
             if job.unfull_chunk_lookup_key is not None and layout is not None
             else (0, 0, {})
         )
+        locked_owners = {**result.l1_owners, **unfull_chunk_owners}
         session.record_prefetch_result(
             found_count,
             tuple(range(job.attn_desc.num_object_groups)),
-            {**result.l1_owners, **unfull_chunk_owners},
+            locked_owners,
         )
+        # From here the locks wait for the request's retrieve, which may come
+        # after the read TTL; the lease keeps them held until the session ends.
+        if self._read_leases is not None:
+            self._read_leases.open(job.request_id, locked_owners)
 
         chunk_size = job.chunk_size
         covered_tokens = job.engine_covered_chunks * chunk_size
@@ -1225,6 +1254,27 @@ class LookupModule(DiscoverableModule, EngineModule):
         if job is None:
             return
         self._ctx.storage_manager.abandon_prefetch_task(job.handle)
+
+    def _create_read_leases(self, config: ReadLeaseConfig) -> ReadLeaseRegistry:
+        """Build the read-lease registry, renewing through the storage manager.
+
+        The renew interval is checked against the L1 read TTLs when the
+        server starts (see ``ReadLeaseConfig.check_read_ttls``).
+        """
+        storage_manager = self._ctx.storage_manager
+        return ReadLeaseRegistry(
+            config,
+            lambda owner, keys: storage_manager.renew_read_locks(
+                keys, dict.fromkeys(keys, owner)
+            ),
+        )
+
+    def _end_read_lease(self, session: Session) -> None:
+        """End the destroyed session's read lease; its locks keep their
+        current deadline and are released by the paths that release them
+        today."""
+        if self._read_leases is not None:
+            self._read_leases.close(session.request_id)
 
     def _active_prefetch_count(self) -> int:
         """Return the number of active prefetch jobs (thread-safe)."""

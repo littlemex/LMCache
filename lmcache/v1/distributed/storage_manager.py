@@ -483,6 +483,32 @@ class StorageManager:
             )
         )
 
+    def renew_read_locks(
+        self,
+        keys: list[ObjectKey],
+        l1_owners: dict[ObjectKey, L1ManagerId],
+    ) -> set[ObjectKey]:
+        """Push back the deadline of held read locks, keeping their count.
+
+        Used to keep a waiting request's lookup locks from lapsing (see
+        :mod:`lmcache.v1.distributed.read_lease`). A lock that has lapsed or
+        been released is not taken again.
+
+        Args:
+            keys: Keys whose read locks should be renewed.
+            l1_owners: Key to the id of the L1 manager that holds its lock.
+
+        Returns:
+            The keys whose read lock was held, and so was renewed.
+        """
+        renewed: set[ObjectKey] = set()
+        known = {k: o for k, o in l1_owners.items() if o in self._l1_managers_by_id}
+        for owner, group in self._group_by_owner(
+            [k for k in keys if k in known], known
+        ).items():
+            renewed |= self._l1_managers_by_id[owner].renew_read_locks(group)
+        return renewed
+
     @enable_tracing()
     def submit_prefetch_task(
         self,

@@ -28,6 +28,7 @@ from lmcache.v1.distributed.config import (
     parse_args_to_config,
     with_shadow_l1,
 )
+from lmcache.v1.distributed.read_lease import ReadLeaseConfig
 from lmcache.v1.distributed.storage_manager import StorageManager
 from lmcache.v1.distributed.transfer_channel import (
     delete_transfer_channel_context,
@@ -477,6 +478,14 @@ def _start_cache_server(
     # keep their one-block restore window, so a blend server also serves
     # stock hybrid clients.
     is_blend = mp_config.engine_type == "blend"
+
+    # A lease renewed less often than its locks lapse would not keep them.
+    ReadLeaseConfig(
+        renew_interval_seconds=mp_config.read_lease_renew_interval_seconds,
+        max_lease_seconds=mp_config.max_read_lease_seconds,
+    ).check_read_ttls(
+        [c.read_ttl_seconds for c in storage_manager_config.l1_manager_configs]
+    )
 
     # TODO(chunxiaozheng): Support multiple chunk sizes in CacheBlend and
     # Coordinator, then remove this compatibility guard.

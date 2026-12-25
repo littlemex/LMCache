@@ -161,6 +161,16 @@ class MPServerConfig:
     the longest time a request can wait in the engine's queue between its
     lookup and its admission (minutes under deep agentic backlogs)."""
 
+    read_lease_renew_interval_seconds: float = 0.0
+    """How often the read locks of a looked-up request are renewed while its
+    session is alive, so a request that waits longer than the L1 read TTL
+    between lookup and retrieve still finds its hit. Keep it well below the
+    read TTL. 0 (the default) disables read leases."""
+
+    max_read_lease_seconds: float = 1800.0
+    """A request's read lease ends this long after its lookup even if its
+    session is still alive, bounding what a vanished client can pin."""
+
     kv_load_policy: str = "DEFAULT"
     """Per-request choice between serving a lookup and letting the engine
     recompute the prompt: a built-in name ("DEFAULT") or
@@ -633,6 +643,21 @@ def add_mp_server_args(
         "Raise it above the longest engine queueing delay. Default is 600.",
     )
     mp_group.add_argument(
+        "--read-lease-renew-interval-seconds",
+        type=float,
+        default=0.0,
+        help="Renew a looked-up request's read locks this often while its "
+        "session is alive. Keep it well below --l1-read-ttl-seconds. "
+        "0 disables read leases (default).",
+    )
+    mp_group.add_argument(
+        "--max-read-lease-seconds",
+        type=float,
+        default=1800.0,
+        help="End a request's read lease this long after its lookup even if "
+        "its session is alive. Default is 1800.",
+    )
+    mp_group.add_argument(
         "--kv-load-policy",
         type=str,
         default="DEFAULT",
@@ -755,6 +780,8 @@ def parse_args_to_mp_server_config(
         run_script_api_enabled=args.run_script_api_enabled,
         worker_reap_timeout_seconds=args.worker_reap_timeout_seconds,
         session_ttl_seconds=args.session_ttl_seconds,
+        read_lease_renew_interval_seconds=args.read_lease_renew_interval_seconds,
+        max_read_lease_seconds=args.max_read_lease_seconds,
         kv_load_policy=args.kv_load_policy,
         worker_registration_grace_seconds=args.worker_registration_grace_seconds,
         kv_event_log_size=args.kv_event_log_size,

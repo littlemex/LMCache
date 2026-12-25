@@ -112,6 +112,11 @@ class ShadowL1Manager(BaseL1Manager):
         afresh through the borrower, which renews the owner's lock."""
         return {key: (L1Error.KEY_NOT_EXIST, None) for key in keys}
 
+    def renew_read_locks(self, keys: list[ObjectKey]) -> set[ObjectKey]:
+        """Renew nothing: a view lives as long as the owner's lease, which a
+        local renewal cannot extend."""
+        return set()
+
     @l1_mgr_synchronized
     def reserve_write(
         self,
