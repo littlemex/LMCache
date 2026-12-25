@@ -177,15 +177,25 @@ class LRUEvictionPolicy(EvictionPolicy):
             # Get keys in LRU order (from beginning - least recently used),
             # skipping keys that fail the filter (e.g. locked keys).
             keys_to_evict: list[ObjectKey] = []
+            skipped: list[ObjectKey] = []
 
             for key in self._order:
                 if key_eligible_filter is not None and not key_eligible_filter(key):
                     # Skip keys that are not eligible for eviction
                     # (e.g. currently locked by read/write operations)
+                    skipped.append(key)
                     continue
                 keys_to_evict.append(key)
                 if len(keys_to_evict) >= target_count:
                     break
+
+            # A key that cannot be evicted now (typically read-locked, i.e.
+            # in use) is treated as recently used: move it to the recent end
+            # so the next call does not rescan the same ineligible prefix.
+            # Without this, a long run of locked keys at the LRU head makes
+            # every eviction call O(locked keys) under the policy lock.
+            for key in skipped:
+                self._order.move_to_end(key)
 
             if not keys_to_evict:
                 return []

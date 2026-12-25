@@ -401,3 +401,54 @@ class TestLRUEvictionPolicyKeyEligibleFilter:
         assert len(actions[0].keys) == 2
         for k in actions[0].keys:
             assert ObjectKey.Bytes2IntHash(k.chunk_hash) % 5 == 0
+
+
+# =============================================================================
+# Ineligible keys are rotated, not rescanned
+# =============================================================================
+
+
+class TestLRUEvictionPolicyRotatesIneligibleKeys:
+    """A run of ineligible (e.g. read-locked) keys at the LRU head must not be
+    rescanned by every eviction call."""
+
+    def test_second_call_does_not_rescan_locked_prefix(self):
+        policy = LRUEvictionPolicy()
+        locked = [make_key(i) for i in range(10_000)]
+        free = [make_key(10_000 + i) for i in range(100)]
+        for k in locked + free:  # one at a time: a batch is inserted reversed
+            policy.on_keys_created([k])
+        locked_set = set(locked)
+        calls = {"n": 0}
+
+        def eligible(key: ObjectKey) -> bool:
+            calls["n"] += 1
+            return key not in locked_set
+
+        ratio = 10.5 / len(locked + free)
+        first = policy.get_eviction_actions(ratio, key_eligible_filter=eligible)
+        victims = first[0].keys
+        assert victims == free[:10]
+        assert calls["n"] == 10_010
+        policy.on_keys_removed(victims)
+
+        calls["n"] = 0
+        second = policy.get_eviction_actions(ratio, key_eligible_filter=eligible)
+        assert second[0].keys == free[10:20]
+        assert calls["n"] == 10
+
+    def test_unlocked_keys_keep_lru_order_and_rotated_keys_keep_theirs(self):
+        policy = LRUEvictionPolicy()
+        keys = [make_key(i) for i in range(6)]
+        for k in keys:
+            policy.on_keys_created([k])
+        locked = {keys[0], keys[2]}
+
+        actions = policy.get_eviction_actions(
+            2.5 / 6, key_eligible_filter=lambda k: k not in locked
+        )
+        assert actions[0].keys == [keys[1], keys[3]]
+        # Once unlocked, the rotated keys are behind the untouched ones,
+        # in their original relative order.
+        all_keys = policy.get_eviction_actions(1.0)[0].keys
+        assert all_keys == [keys[1], keys[3], keys[4], keys[5], keys[0], keys[2]]
